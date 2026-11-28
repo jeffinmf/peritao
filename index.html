@@ -130,6 +130,9 @@ textarea{min-height:84px;resize:vertical}
   background:rgba(232,184,75,.18);border:1px solid var(--alerta);color:#f6e2b0;vertical-align:middle}
 .item.eh-teste{border-left:3px solid var(--alerta)}
 #cartaoTeste.ligado{border-color:var(--alerta);box-shadow:0 0 0 1px var(--alerta) inset}
+.aviso-offline{margin:0 14px 12px;padding:11px 13px;border-radius:var(--r);font-size:13.5px;
+  line-height:1.45;background:rgba(232,184,75,.14);border:1px solid var(--alerta);color:#f6e2b0}
+.aviso-offline b{color:var(--destaque2)}
 .recado{padding:12px 14px;border-radius:var(--r);font-size:14px;display:none}
 .recado.mostra{display:block}
 .recado.erro{background:rgba(228,98,77,.15);border:1px solid var(--erro);color:#ffc8bf}
@@ -472,6 +475,13 @@ nav button.ativo{color:var(--destaque)}
     </div>
     <button type="button" id="btnInstalar">Instalar</button>
     <button type="button" id="btnDispensarInstalar" class="fechar" aria-label="Agora não">✕</button>
+  </div>
+
+  <!-- Aberto sem rede, com a identidade guardada no aparelho: dá para registrar,
+       e o que for registrado sobe sozinho quando a rede voltar. -->
+  <div id="avisoOffline" class="aviso-offline oculto">
+    <b>Modo sem conexão.</b> Dá para registrar ocorrência normalmente — fica na fila e
+    sobe sozinho quando a rede voltar. Consultas, escala e Galileu precisam de rede.
   </div>
 
   <main>
@@ -1005,7 +1015,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.48</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.49</p>
     </div>
   </main>
 
@@ -1159,21 +1169,72 @@ $('#formLogin').addEventListener('submit', async e => {
   iniciar();
 });
 
-/* ---------- arranque ---------- */
+/* ---------- arranque ----------
+
+   Este trecho é o que falhou em campo em 28/11/2026: sem rede na rua, o app não
+   abriu e não deu para registrar a ocorrência — exatamente o que ele existe para
+   fazer. Três coisas erradas, e a terceira era a pior.
+
+   1. O token de acesso do Supabase vale 1 hora. Sem rede o `getSession()` tenta
+      renovar, não consegue e devolve NADA — mesmo com a sessão guardada no
+      aparelho. Caía no `return` e ficava na tela de login, que por sua vez exige
+      rede para entrar.
+   2. A consulta à tabela `peritos` precisa de rede. Sem rede ela devolve erro.
+   3. E o erro era tratado igual a "esse usuário não é perito": chamava
+      `signOut()`. Ou seja, **abrir o app sem rede apagava a sessão do aparelho**.
+      Depois disso nem a senha certa resolvia no meio da rua.
+
+   A regra agora: quem já entrou neste aparelho alguma vez entra de novo com a
+   identidade guardada e trabalha na fila. Autenticar de verdade é problema do
+   envio, que só acontece quando há rede — e aí o token se renova sozinho. */
+
+const CHAVE_EU = 'peritao-eu';
+function guardaEu(q){
+  try{ localStorage.setItem(CHAVE_EU, JSON.stringify(q)); }catch(e){}
+}
+function euGuardado(){
+  try{ const q = JSON.parse(localStorage.getItem(CHAVE_EU)); return q && q.id ? q : null; }
+  catch(e){ return null; }
+}
+function esqueceEu(){ try{ localStorage.removeItem(CHAVE_EU); }catch(e){} }
+
 async function iniciar(){
-  const { data:{ session } } = await sb.auth.getSession();
-  if(!session) return;
+  let session = null;
+  try{ ({ data:{ session } } = await sb.auth.getSession()); }catch(e){}
+
+  const guardado = euGuardado();
+
+  if(!session){
+    /* Com rede, não ter sessão é não ter sessão: pede login. Sem rede, se este
+       aparelho já entrou antes, abre offline em vez de barrar na porta. */
+    if(navigator.onLine || !guardado) return;
+    return abreApp(guardado, true);
+  }
 
   const { data:perito, error } = await sb
     .from('peritos').select('id,nome,nome_completo,perfil,chefe,senha_trocada')
     .eq('auth_id', session.user.id).maybeSingle();
 
-  if(error || !perito){
+  /* "o banco respondeu que não existe" é coisa muito diferente de "não consegui
+     perguntar". Só a primeira justifica deslogar alguém. */
+  if(error){
+    if(guardado) return abreApp(guardado, true);
+    return recado('#recadoLogin',
+      'Não deu para confirmar seu cadastro agora. Tente de novo com conexão.');
+  }
+  if(!perito){
     recado('#recadoLogin','Seu usuário não está vinculado a nenhum perito ativo. Fale com o administrador.');
+    esqueceEu();
     await sb.auth.signOut();
     return;
   }
-  eu = { ...perito, email: session.user.email };
+
+  guardaEu({ ...perito, email: session.user.email });
+  return abreApp({ ...perito, email: session.user.email }, false);
+}
+
+async function abreApp(quem, offline){
+  eu = quem;
 
   $('#meuNome').textContent = eu.nome_completo || eu.nome;
   $('#meuPerfil').textContent = (eu.chefe ? 'Chefe · ' : '') + eu.perfil;
@@ -1182,23 +1243,60 @@ async function iniciar(){
   $('#meuPerfilLado').textContent = (eu.chefe ? 'Chefe · ' : '') + eu.perfil;
   $('#c_nome').textContent = eu.nome_completo || eu.nome;
   $('#c_perfil').textContent = eu.perfil;
-  $('#c_email').textContent = eu.email;
+  $('#c_email').textContent = eu.email || '—';
 
   $('#login').classList.add('oculto');
   $('#app').classList.remove('oculto');
+  $('#avisoOffline').classList.toggle('oculto', !offline);
 
   await carregaReferencias();
   prepararForm();
   atualizaSelo();
   enviarFila();
-  carregarMinhas();
+  if(!offline) carregarMinhas();
 
   /* por último: só depois das referências, porque troca de aba e a aba carrega dados */
   ajustaAbasAoPerfil();
   exigeTrocaDeSenha();
+
+  /* Quando a rede voltar, confirma a identidade no banco e tira o aviso. */
+  if(offline) window.addEventListener('online', reconfere, { once:true });
+}
+
+async function reconfere(){
+  try{
+    const { data:{ session } } = await sb.auth.getSession();
+    if(!session) return;   /* token morreu de vez: segue offline até a pessoa entrar */
+    const { data:perito, error } = await sb
+      .from('peritos').select('id,nome,nome_completo,perfil,chefe,senha_trocada')
+      .eq('auth_id', session.user.id).maybeSingle();
+    if(error || !perito) return;
+    eu = { ...perito, email: session.user.email };
+    guardaEu(eu);
+    $('#avisoOffline').classList.add('oculto');
+    await carregaReferencias();
+    enviarFila();
+    carregarMinhas();
+    exigeTrocaDeSenha();
+  }catch(e){}
+}
+
+function refGuardadas(){
+  try{
+    const c = JSON.parse(localStorage.getItem('peritao-ref'));
+    return (c && c.tipos && c.tipos.length) ? c : null;
+  }catch(e){ return null; }
 }
 
 async function carregaReferencias(){
+  /* Sem rede não adianta pedir ao banco: usa a cópia guardada e monta os campos.
+     Sem isso o formulário da Nova abriria com tipo de exame, município e órgão
+     vazios, e não há ocorrência que se registre assim. */
+  if(!navigator.onLine){
+    const c = refGuardadas();
+    if(c){ referencias = c; return montaCamposDeReferencia(); }
+  }
+
   /* municipiosTodos inclui os desativados — o órgão de Itaguatins ainda precisa
      achar Itaguatins quando o Trazer deduz o município pelo requisitante. */
   const [t,m,o,mt] = await Promise.all([
@@ -1214,12 +1312,20 @@ async function carregaReferencias(){
       .order('usos',{ascending:false}).order('nome'),
     sb.from('municipios').select('id,nome').order('nome')
   ]);
-  referencias = { tipos:t.data||[], municipios:m.data||[], orgaos:o.data||[],
-                  municipiosTodos:mt.data||[] };
-  try{ localStorage.setItem('peritao-ref', JSON.stringify(referencias)); }catch(e){}
-  if(!referencias.tipos.length){
-    try{ referencias = JSON.parse(localStorage.getItem('peritao-ref')) || referencias; }catch(e){}
+  const vindas = { tipos:t.data||[], municipios:m.data||[], orgaos:o.data||[],
+                   municipiosTodos:mt.data||[] };
+  /* Só guarda o que veio cheio. Resposta vazia por falha de rede não pode
+     sobrescrever a cópia boa que está no aparelho. */
+  if(vindas.tipos.length){
+    referencias = vindas;
+    try{ localStorage.setItem('peritao-ref', JSON.stringify(referencias)); }catch(e){}
+  } else {
+    referencias = refGuardadas() || vindas;
   }
+  return montaCamposDeReferencia();
+}
+
+function montaCamposDeReferencia(){
   /* Quando o nome do Galileu diz mais que o nosso — o 9º BPM está cadastrado como
      "Polícia Militar" —, ele vai entre parênteses. Senão o perito digita "9º BPM",
      lê "Polícia Militar" e não sabe se acertou o batalhão. */
@@ -3666,6 +3772,7 @@ $('#f_teste').onchange = e => $('#cartaoTeste').classList.toggle('ligado', e.tar
 
 $('#btnSair').onclick = async ()=>{
   if(fila().length && !window.confirm('Há registros ainda não enviados. Sair mesmo assim?')) return;
+  esqueceEu();   /* sair é de propósito: aí sim a identidade guardada vai embora */
   await sb.auth.signOut();
   location.reload();
 };
