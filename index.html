@@ -237,6 +237,12 @@ nav button.ativo{color:var(--destaque)}
 .item.a_receber{border-left-color:var(--suave)}
 .item.pendente{border-left-color:var(--alerta);border-style:dashed}
 .item.sem-laudo{border-left-color:var(--alerta)}
+.item.cart-item{border-left-width:5px}
+.item.cart-pendente{border-left-style:dashed}
+.cart-legenda{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--suave);margin:-4px 0 12px}
+.cart-legenda span{display:inline-flex;align-items:center;gap:6px}
+.cart-legenda i{display:inline-block;width:5px;height:14px;border-radius:1px}
+.cart-legenda i.tracejado{width:0;border-left:5px dashed var(--suave)}
 .item h3{margin:0 0 4px;font-size:15px;font-weight:600;line-height:1.3}
 .item .meta{font-size:12.5px;color:var(--suave);display:flex;flex-wrap:wrap;gap:4px 10px}
 .vazio{text-align:center;color:var(--suave);padding:44px 18px;font-size:14px}
@@ -685,6 +691,14 @@ nav button.ativo{color:var(--destaque)}
       <button type="button" class="botao secundario" id="c_planilha"
               style="margin-bottom:14px">Baixar planilha do que está filtrado</button>
 
+      <div class="cart-legenda">
+        <span><i style="background:#F08C2E"></i>Jefferson</span>
+        <span><i style="background:#3fb27f"></i>David</span>
+        <span><i style="background:#E8EEF6"></i>Ayanderson</span>
+        <span><i style="background:#9B7BDF"></i>Demais</span>
+        <span><i class="tracejado"></i>Laudo pendente</span>
+      </div>
+
       <div id="listaCartorio"><div class="carregando">Carregando…</div></div>
       <button type="button" class="botao secundario oculto" id="c_mais" style="margin-top:12px">Ver mais</button>
       <p class="mapa-nota" id="cartorioNota"></p>
@@ -1011,7 +1025,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.51</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.52</p>
     </div>
   </main>
 
@@ -2646,10 +2660,21 @@ function cartaoCartorio(d){
   const per = cart.mapaPer[d.perito_id];
   if(per) partes.push(primeiroNome(per));
   partes.push(entregue ? 'laudo ' + (d.laudo.numero || 'entregue') : 'laudo pendente');
-  return `<div class="item ${entregue?'concluida':'sem-laudo'}">
+  /* A faixa da ponta diz de quem é o exame; o traço diz o laudo — cheio entregue,
+     tracejado pendente. Assim a cor por perito não apaga a situação do laudo. */
+  const cor = corPeritoCartorio(d.perito_id);
+  return `<div class="item cart-item${entregue?'':' cart-pendente'}" style="border-left-color:${cor}">
     <h3>${escapar(tipo)}</h3>
     <div class="meta">${partes.map(p=>`<span>${escapar(p)}</span>`).join('')}</div>
   </div>`;
+}
+
+/* Cores fixas por perito, decisão de Jefferson (30/11/2026): Jefferson laranja,
+   David verde, Ayanderson branco, os demais roxo. Sem perito fica na cor da borda. */
+const CORES_CARTORIO = { 10:'#F08C2E', 6:'#3fb27f', 3:'#E8EEF6' };
+function corPeritoCartorio(id){
+  if(!id) return 'var(--borda)';
+  return CORES_CARTORIO[id] || '#9B7BDF';
 }
 
 function primeiroNome(n){
