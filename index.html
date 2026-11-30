@@ -1026,7 +1026,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.53</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.54</p>
     </div>
   </main>
 
@@ -1630,6 +1630,9 @@ $('#btnSalvar').onclick = async () => {
     return;
   }
 
+  /* id nasce aqui, no aparelho: o mesmo registro reenviado pela fila bate na chave
+     primária em vez de virar uma segunda ocorrência (ver gravar). */
+  if(!reg.id && window.crypto && crypto.randomUUID) reg.id = crypto.randomUUID();
   $('#btnSalvar').disabled = true;
   const ok = await gravar(reg);
   $('#btnSalvar').disabled = false;
@@ -1649,6 +1652,9 @@ async function gravar(reg){
   if(!navigator.onLine) return 'fila';
   try{
     const { error } = await sb.from('ocorrencias').insert(reg);
+    /* 23505 = chave duplicada: este id já está no banco (a resposta de um envio
+       anterior se perdeu no sinal fraco). Está enviado; não é para repetir. */
+    if(error && error.code === '23505' && reg.id) return 'enviado';
     return error ? 'fila' : 'enviado';
   }catch(e){ return 'fila'; }
 }
@@ -1665,20 +1671,49 @@ function limparForm(){
   window.scrollTo({top:0,behavior:'smooth'});
 }
 
+/* Trava: com vários gatilhos (abertura, online, volta ao primeiro plano, a cada
+   30 s, botão), duas passadas simultâneas gravariam o mesmo registro duas vezes. */
+let filaEmVoo = false;
 async function enviarFila(){
-  const f = fila();
-  if(!f.length || !navigator.onLine) return;
-  const restantes = [];
-  for(const reg of f){
-    const r = await gravar(reg);
-    if(r !== 'enviado') restantes.push(reg);
-  }
-  gravaFila(restantes);
+  if(filaEmVoo) return;
+  if(!fila().length || !navigator.onLine) return;
+  filaEmVoo = true;
+  let subiu = 0;
+  try{
+    /* registro guardado por versão antiga não tem id: dá um e grava a fila ANTES
+       de enviar, para que uma retentativa use o mesmo id */
+    const f = fila().map(r=> r.id || !(window.crypto && crypto.randomUUID) ? r : { ...r, id: crypto.randomUUID() });
+    gravaFila(f);
+    const chave = r => r.id || JSON.stringify(r);
+    const enviados = new Set();
+    for(const reg of f){
+      if(await gravar(reg) === 'enviado') enviados.add(chave(reg));
+    }
+    /* relê a fila: um registro salvo offline durante o envio não pode se perder */
+    gravaFila(fila().filter(r=>!enviados.has(chave(r))));
+    subiu = enviados.size;
+  } finally { filaEmVoo = false; }
   atualizaSelo();
-  if(restantes.length < f.length) carregarMinhas();
+  if(subiu) carregarMinhas();   /* sem isto a lista piscaria a cada 30 s de fila presa */
 }
 window.addEventListener('online', ()=>{ atualizaSelo(); enviarFila(); });
 window.addEventListener('offline', atualizaSelo);
+/* No celular o app passa a noite suspenso em segundo plano: a rede volta com ele
+   congelado, o 'online' se perde, e ao voltar para o app ele só acorda — não
+   reabre. Foi assim que um registro de 29/11 22:22 só subiu às 11:57 do dia
+   seguinte. Então a fila também sobe quando o app volta ao primeiro plano, e é
+   retentada a cada 30 s enquanto houver algo guardado (sinal fraco faz o envio
+   falhar mesmo com navigator.onLine verdadeiro). */
+function tentaFila(){
+  if(!eu || !fila().length || !navigator.onLine) return;
+  enviarFila().catch(()=>{});
+}
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState === 'visible'){ atualizaSelo(); tentaFila(); }
+});
+window.addEventListener('pageshow', ()=>{ atualizaSelo(); tentaFila(); });
+window.addEventListener('focus', tentaFila);
+setInterval(tentaFila, 30000);
 $('#btnSincronizar').onclick = async ()=>{
   const antes = fila().length;
   if(!antes) return recado('#recadoSinc','Não há nada guardado no aparelho.','ok');
