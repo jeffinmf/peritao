@@ -852,10 +852,6 @@ nav button.ativo{color:var(--destaque)}
       <div id="escApoio" class="oculto">
         <div class="cartao">
           <label class="campo">
-            <span>Perito</span>
-            <select id="ap_perito"></select>
-          </label>
-          <label class="campo">
             <span>Dia</span>
             <input type="date" id="ap_dia">
           </label>
@@ -1015,7 +1011,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.50</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.51</p>
     </div>
   </main>
 
@@ -3426,7 +3422,7 @@ function liberaDepoisDaSenha(){
    quem está de plantão no dia tal — respondida pela interna, que é quem de fato
    cobre. O RLS garante o resto: para o perfil apoio o banco só devolve escala
    interna e os plantões dela. */
-const apo = { dia:null, perito:'', peritos:[], seq:0 };
+const apo = { dia:null, seq:0 };
 
 function modoEscalaApoio(){
   $('#escApoio').classList.remove('oculto');
@@ -3448,16 +3444,6 @@ async function carregarEscalaApoio(){
   recado('#recadoEscala','');
   if(!apo.dia) apo.dia = diaISO(new Date());
   $('#ap_dia').value = apo.dia;
-  if(!apo.peritos.length){
-    const { data, error } = await sb.from('peritos').select('id,nome')
-      .eq('vinculo','fixo').eq('ativo', true).order('nome');
-    if(error){ recado('#recadoEscala','Não deu para carregar os peritos: '+error.message); return; }
-    apo.peritos = data || [];
-    $('#ap_perito').innerHTML = '<option value="">Escolha o perito</option>'
-      + apo.peritos.map(p=>`<option value="${p.id}">${escapar(p.nome)}</option>`).join('');
-    montaCombo('ap_perito','Digite parte do nome');
-    defineCombo('ap_perito', apo.perito);
-  }
   await mostraPlantao();
 }
 
@@ -3480,16 +3466,12 @@ async function mostraPlantao(){
 
 async function buscaPlantao(seq){
   const alvo = $('#ap_resposta');
-  /* Congela os filtros aqui. Depois de um await, apo.dia e apo.perito já podem ter
-     mudado — foi assim que a tela respondeu o turno de um dia com a data de outro.
+  /* Congela o dia aqui. Depois de um await, apo.dia já pode ter mudado — foi assim
+     que a tela respondeu o turno de um dia com a data de outro.
      E seq descarta resposta de consulta velha que chegou atrasada. */
-  const dia = apo.dia, perito = apo.perito;
+  const dia = apo.dia;
   const atual = ()=> seq === apo.seq;
   if(!dia) return;
-  if(!perito){
-    alvo.innerHTML = '<div class="vazio">Escolha o perito e o dia.</div>';
-    return;
-  }
   if(!navigator.onLine){
     alvo.innerHTML = '<div class="vazio">A consulta precisa de conexão.</div>';
     return;
@@ -3511,9 +3493,10 @@ async function buscaPlantao(seq){
     return;
   }
 
+  /* Pergunta pelo dia: quem está de plantão. O nome vem junto pela chave
+     perito_id → peritos, que o apoio pode ler. */
   const { data: plantoes, error: e2 } = await sb.from('escala_plantoes')
-    .select('turno').eq('escala_id', escala.id).eq('dia', dia)
-    .eq('perito_id', Number(perito));
+    .select('turno, peritos(nome)').eq('escala_id', escala.id).eq('dia', dia);
   if(!atual()) return;
   if(e2){
     recado('#recadoEscala', 'Não deu para ler o plantão: ' + e2.message);
@@ -3522,12 +3505,11 @@ async function buscaPlantao(seq){
   }
 
   const lista = plantoes || [];
-  const quem = (apo.peritos.find(p=>p.id === Number(perito))||{}).nome || 'o perito';
   const quando = porExtenso(ano, mes, diaN);
+  const cabeca = '<p class="mapa-nota" style="margin:10px 0 6px">' + escapar(quando) + '</p>';
 
   if(!lista.length){
-    alvo.innerHTML = '<div class="item"><h3>' + escapar(quem) + ' não está de plantão</h3>'
-      + '<div class="meta"><span>' + escapar(quando) + '</span></div></div>';
+    alvo.innerHTML = cabeca + '<div class="vazio">Ninguém de plantão lançado neste dia.</div>';
     return;
   }
 
@@ -3535,11 +3517,11 @@ async function buscaPlantao(seq){
   const ordem = { '24h':0, '12h':1, '12h_noturno':2 };
   lista.sort((x,y)=> (ordem[x.turno] ?? 9) - (ordem[y.turno] ?? 9));
 
-  alvo.innerHTML = lista.map(p=>{
+  alvo.innerHTML = cabeca + lista.map(p=>{
     const t = TURNOS[p.turno] || { curto:p.turno, faixa:'' };
-    return '<div class="item concluida"><h3>' + escapar(quem) + ' está de plantão</h3>'
-      + '<div class="meta"><span>' + escapar(quando) + '</span>'
-      + '<span>' + escapar(t.curto) + '</span>'
+    const quem = (p.peritos && p.peritos.nome) || 'Perito não identificado';
+    return '<div class="item concluida"><h3>' + escapar(quem) + '</h3>'
+      + '<div class="meta"><span>' + escapar(t.curto) + '</span>'
       + (t.faixa ? '<span>' + escapar(t.faixa) + '</span>' : '') + '</div></div>';
   }).join('');
 }
@@ -3554,10 +3536,6 @@ function porExtenso(ano, mes, diaN){
 $('#ap_dia').addEventListener('change', e=>{
   if(!e.target.value) return;
   apo.dia = e.target.value;
-  mostraPlantao();
-});
-$('#ap_perito').addEventListener('change', e=>{
-  apo.perito = e.target.value;
   mostraPlantao();
 });
 $('#ap_antes').onclick  = ()=> mexeDia(-1);
