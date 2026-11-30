@@ -1015,7 +1015,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.49</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.50</p>
     </div>
   </main>
 
@@ -3390,7 +3390,12 @@ $('#btnTrocarSenha').onclick = async ()=>{
 
   if(error) return recado('#recadoSenha','Não deu para trocar: ' + error.message);
   $('#s_nova').value = ''; $('#s_conf').value = '';
-  await sb.from('peritos').update({ senha_trocada:true }).eq('id', eu.id);
+  /* Pela função, não por update direto: a política de `peritos` só deixa o
+     administrador escrever, e para os outros perfis o update afetava 0 linhas sem
+     erro — a pessoa trocava a senha e voltava presa na troca no login seguinte. */
+  const { data: marcou, error: errMarca } = await sb.rpc('marcar_senha_trocada');
+  if(errMarca || !marcou)
+    return recado('#recadoSenha','A senha foi trocada, mas o sistema não registrou a troca. Avise o administrador.');
   eu.senha_trocada = true;
   liberaDepoisDaSenha();
   recado('#recadoSenha','Senha trocada. Use a nova no próximo acesso.','ok');
