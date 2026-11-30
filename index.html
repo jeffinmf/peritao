@@ -665,6 +665,7 @@ nav button.ativo{color:var(--destaque)}
               <option value="">Todos</option>
               <option value="ok">Entregue</option>
               <option value="pend">Pendente</option>
+              <option value="semproc">Sem procedimento</option>
             </select>
           </label>
         </div>
@@ -1025,7 +1026,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.52</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.53</p>
     </div>
   </main>
 
@@ -1695,6 +1696,26 @@ $('#btnSincronizar').onclick = async ()=>{
 };
 
 /* ---------- listas ---------- */
+/* ---------- laudo só é devido quando há procedimento ----------
+   Decisão de Jefferson (30/11/2026): ocorrência externa sem procedimento
+   cadastrado — BO, IP, APF, TCO, BOC, IPM, requisição ou ofício — não tem laudo
+   pendente, porque não há laudo a entregar. O procedimento pode estar em `bo`,
+   em `procedimento` ou, nas importadas do Galileu antes desta versão, no começo
+   das observações ("Requisição de Exame Pericial…", "Ofício…"). Laudo já
+   registrado também prova que há procedimento. */
+/* siglas exigem fronteira de palavra: "Boca do rio" não é BOC */
+const RE_PROCEDIMENTO = /^\s*(requisi|of[ií]cio|inqu[eé]rito|boletim|(ip|apf|tco|boc|ipm|bo)\b)/i;
+function ehProcedimento(txt){ return !!txt && RE_PROCEDIMENTO.test(txt); }
+function temProcedimento(o){
+  return !!(o.bo || o.procedimento || ehProcedimento(o.observacoes));
+}
+/* 'entregue' | 'pendente' | 'sem_proc' */
+function situacaoLaudo(o, laudo){
+  if(laudo && laudo.entregue) return 'entregue';
+  if(laudo || temProcedimento(o)) return 'pendente';
+  return 'sem_proc';
+}
+
 function cartaoOcorrencia(o, pendente){
   const tipo = o.tipos_exame?.nome || o.tipo_exame_bruto || 'Exame';
   const mun  = o.municipios?.nome || '';
@@ -1704,9 +1725,12 @@ function cartaoOcorrencia(o, pendente){
   if(o.protocolo) partes.push('nº ' + o.protocolo);
   if(mun) partes.push(mun);
   partes.push(dataBR(o.ordem_em || o.data_fato || o.acionamento_em));
-  if(laudo && laudo.entregue) partes.push('laudo ' + (laudo.numero||'entregue'));
-  else if(!pendente) partes.push('laudo pendente');
   if(pendente) partes.push('aguardando envio');
+  else {
+    const sit = situacaoLaudo(o, laudo);
+    partes.push(sit === 'entregue' ? 'laudo ' + (laudo.numero||'entregue')
+              : sit === 'pendente' ? 'laudo pendente' : 'sem procedimento');
+  }
   const selo = o.teste ? '<span class="selo-teste">teste</span>' : '';
   // Só o que já está no banco e é do próprio perito pode ser corrigido daqui.
   const podeMexer = !pendente && o.id && o.origem === 'app' && o.perito_id === eu.id;
@@ -1763,7 +1787,7 @@ async function carregarMinhas(){
   alvo.innerHTML = '<div class="carregando">Carregando…</div>';
   const ano = new Date().getFullYear();
   const { data, error, count } = await sb.from('ocorrencias')
-    .select('id,protocolo,status,teste,origem,perito_id,ordem_em,data_fato,acionamento_em,tipo_exame_bruto,tipos_exame(nome),municipios(nome),laudos(entregue,numero)',
+    .select('id,protocolo,status,teste,origem,perito_id,ordem_em,data_fato,acionamento_em,tipo_exame_bruto,bo,procedimento,observacoes,tipos_exame(nome),municipios(nome),laudos(entregue,numero)',
             { count:'exact' })
     .eq('perito_id', eu.id)
     .eq('ano', ano)
@@ -1776,7 +1800,7 @@ async function carregarMinhas(){
   const reais = lista.filter(o=>!o.teste);
   const total = (count==null ? reais.length : count) - (lista.length - reais.length);
   $('#e_total').textContent = total + (pend.length? '+'+pend.length : '');
-  $('#e_pend').textContent = reais.filter(o=>!(o.laudos&&o.laudos[0]&&o.laudos[0].entregue)).length
+  $('#e_pend').textContent = reais.filter(o=>situacaoLaudo(o, o.laudos && o.laudos[0]) === 'pendente').length
     + (lista.length >= 500 ? '+' : '');
   alvo.innerHTML = (pend.map(o=>cartaoOcorrencia(o,true)).join('') + lista.map(o=>cartaoOcorrencia(o,false)).join(''))
     || '<div class="vazio">Nenhuma ocorrência sua neste ano.</div>';
@@ -1795,7 +1819,7 @@ async function buscar(termo){
   alvo.innerHTML = '<div class="carregando">Buscando…</div>';
   const t = termo.replace(/[%,()]/g,'');
   const { data, error } = await sb.from('ocorrencias')
-    .select('id,protocolo,status,teste,origem,perito_id,ordem_em,data_fato,acionamento_em,tipo_exame_bruto,tipos_exame(nome),municipios(nome),laudos(entregue,numero)')
+    .select('id,protocolo,status,teste,origem,perito_id,ordem_em,data_fato,acionamento_em,tipo_exame_bruto,bo,procedimento,observacoes,tipos_exame(nome),municipios(nome),laudos(entregue,numero)')
     .or(`protocolo.ilike.%${t}%,bo.ilike.%${t}%,nome_vitima.ilike.%${t}%,local_bruto.ilike.%${t}%`)
     .is('excluido_em', null)
     .order('ordem_em',{ascending:false, nullsFirst:false}).limit(60);
@@ -2159,7 +2183,7 @@ $('#btnAplicarSync').onclick = async ()=>{
 
     try{
       const { data: achadas, error: eBusca } = await sb.from('ocorrencias')
-        .select('id,status,caso,perito_id,municipio_id,orgao_acionamento_id').eq('protocolo', protocolo).is('excluido_em', null).limit(1);
+        .select('id,status,caso,perito_id,municipio_id,orgao_acionamento_id,procedimento').eq('protocolo', protocolo).is('excluido_em', null).limit(1);
       if(eBusca) throw eBusca;
       const oc = achadas && achadas[0];
 
@@ -2176,6 +2200,8 @@ $('#btnAplicarSync').onclick = async ()=>{
         if(daUnidade.orgao_id && !oc.orgao_acionamento_id) mudanca.orgao_acionamento_id = daUnidade.orgao_id;
         /* a unidade solicitante diz onde o exame foi: é o local, não um chute */
         if(daUnidade.municipio_id && !oc.municipio_id) mudanca.municipio_id = daUnidade.municipio_id;
+        /* requisição ou ofício que chega depois é o procedimento: daí o laudo passa a ser devido */
+        if(ehProcedimento(documento) && !oc.procedimento) mudanca.procedimento = documento;
         /* Conserta atribuição errada quando o exame já foi recebido: só entra se a
            ocorrência está sem perito ou com alguém do apoio. Perito legítimo no
            lugar jamais é trocado por colheita. */
@@ -2206,6 +2232,7 @@ $('#btnAplicarSync').onclick = async ()=>{
           saida.push({ acao:'atualizada', protocolo, detalhe: [
             mudanca.perito_id ? 'perito → '+(peritos.find(x=>x.id===mudanca.perito_id)||{}).nome : null,
             mudanca.status ? 'status → '+mudanca.status : null,
+            mudanca.procedimento ? 'procedimento ' + mudanca.procedimento : null,
             laudoNum ? 'laudo '+laudoNum : null,
             entregaISO ? 'entregue' : null,
             mudanca.municipio_id ? 'município ' + daUnidade.municipio_nome : null
@@ -2235,6 +2262,7 @@ $('#btnAplicarSync').onclick = async ()=>{
           nome_vitima: envolvido || null,
           tem_vitima: !!envolvido,
           observacoes: [documento, unidade].filter(Boolean).join(' · ') || null,
+          procedimento: ehProcedimento(documento) ? documento : null,
           orgao_acionamento_id: daUnidade.orgao_id || null,
           municipio_id: daUnidade.municipio_id || null,
           acionamento_em: dataBRparaISO(entrada) ? dataBRparaISO(entrada)+'T00:00:00' : null,
@@ -2564,7 +2592,7 @@ async function leBaseCartorio(){
   const linhas = [];
   for(let de = 0; ; de += passo){
     const { data, error } = await sb.from('ocorrencias')
-      .select('id,ano,protocolo,caso,bo,nome_vitima,local_bruto,ordem_em,data_fato,acionamento_em,'
+      .select('id,ano,protocolo,caso,bo,procedimento,observacoes,nome_vitima,local_bruto,ordem_em,data_fato,acionamento_em,'
             + 'perito_id,municipio_id,tipo_exame_id,tipo_exame_bruto,origem,status,revisar')
       .is('excluido_em', null).eq('teste', false)
       .order('id').range(de, de + passo - 1);
@@ -2633,9 +2661,10 @@ function filtradasCartorio(){
     if(cart.perito && d.perito_id !== Number(cart.perito)) return false;
     if(cart.municipio && d.municipio_id !== Number(cart.municipio)) return false;
     if(cart.tipo && d.tipo_exame_id !== Number(cart.tipo)) return false;
-    const entregue = !!(d.laudo && d.laudo.entregue);
-    if(cart.laudo === 'ok' && !entregue) return false;
-    if(cart.laudo === 'pend' && entregue) return false;
+    const sit = situacaoLaudo(d, d.laudo);
+    if(cart.laudo === 'ok' && sit !== 'entregue') return false;
+    if(cart.laudo === 'pend' && sit !== 'pendente') return false;
+    if(cart.laudo === 'semproc' && sit !== 'sem_proc') return false;
     if(cart.rever && !d.revisar) return false;
     if(termo){
       const alvo = semAcento([d.protocolo, d.caso, d.bo, d.nome_vitima, d.local_bruto,
@@ -2651,7 +2680,7 @@ function filtradasCartorio(){
 
 function cartaoCartorio(d){
   const tipo = cart.mapaTipo[d.tipo_exame_id] || d.tipo_exame_bruto || 'Exame';
-  const entregue = !!(d.laudo && d.laudo.entregue);
+  const sit = situacaoLaudo(d, d.laudo);
   const partes = [];
   if(d.protocolo) partes.push('nº ' + d.protocolo);
   const mun = cart.mapaMun[d.municipio_id];
@@ -2659,11 +2688,12 @@ function cartaoCartorio(d){
   partes.push(dataBR(d.ordem_em || d.data_fato || d.acionamento_em));
   const per = cart.mapaPer[d.perito_id];
   if(per) partes.push(primeiroNome(per));
-  partes.push(entregue ? 'laudo ' + (d.laudo.numero || 'entregue') : 'laudo pendente');
-  /* A faixa da ponta diz de quem é o exame; o traço diz o laudo — cheio entregue,
-     tracejado pendente. Assim a cor por perito não apaga a situação do laudo. */
+  partes.push(sit === 'entregue' ? 'laudo ' + (d.laudo.numero || 'entregue')
+            : sit === 'pendente' ? 'laudo pendente' : 'sem procedimento');
+  /* A faixa da ponta diz de quem é o exame; o traço diz o laudo — cheio entregue
+     ou sem procedimento (não há laudo devido), tracejado pendente. */
   const cor = corPeritoCartorio(d.perito_id);
-  return `<div class="item cart-item${entregue?'':' cart-pendente'}" style="border-left-color:${cor}">
+  return `<div class="item cart-item${sit === 'pendente' ? ' cart-pendente' : ''}" style="border-left-color:${cor}">
     <h3>${escapar(tipo)}</h3>
     <div class="meta">${partes.map(p=>`<span>${escapar(p)}</span>`).join('')}</div>
   </div>`;
@@ -2684,13 +2714,18 @@ function primeiroNome(n){
 
 function desenhaCartorio(){
   const lista = filtradasCartorio();
-  const entregues = lista.filter(d=>d.laudo && d.laudo.entregue).length;
+  let entregues = 0, pendentes = 0, semProc = 0;
+  lista.forEach(d=>{
+    const s = situacaoLaudo(d, d.laudo);
+    if(s === 'entregue') entregues++; else if(s === 'pendente') pendentes++; else semProc++;
+  });
   const rever = lista.filter(d=>d.revisar).length;
 
   $('#cartorioNumeros').innerHTML = [
     [lista.length, 'Ocorrências no filtro'],
     [entregues, 'Com laudo entregue'],
-    [lista.length - entregues, 'Laudo pendente'],
+    [pendentes, 'Laudo pendente'],
+    [semProc, 'Sem procedimento'],
     [rever, 'Falta completar']
   ].map(([n,r])=>`<div class="numero"><b>${n.toLocaleString('pt-BR')}</b><small>${r}</small></div>`).join('');
 
@@ -2750,7 +2785,7 @@ $('#c_planilha').onclick = ()=>{
       cart.mapaPer[d.perito_id], cart.mapaMun[d.municipio_id],
       d.bo, d.nome_vitima, d.local_bruto,
       d.laudo && d.laudo.numero, d.laudo && d.laudo.sgd,
-      d.laudo && d.laudo.entregue ? 'sim' : 'não',
+      ({ entregue:'sim', pendente:'não', sem_proc:'sem procedimento' })[situacaoLaudo(d, d.laudo)],
       d.revisar ? 'sim' : 'não'
     ]));
 };
@@ -2794,7 +2829,7 @@ async function carregarMapa(){
     const passo = 1000;
     for(let de = 0; ; de += passo){
       const { data, error } = await sb.from('ocorrencias')
-        .select('id,ano,municipio_id,perito_id,tipo_exame_id,latitude,longitude,origem')
+        .select('id,ano,municipio_id,perito_id,tipo_exame_id,latitude,longitude,origem,bo,procedimento,observacoes')
         .is('excluido_em',null).eq('teste',false)
         .order('id').range(de, de + passo - 1);
       if(error){ recado('#recadoMapa','Não deu para ler as ocorrências: '+error.message); return; }
@@ -2804,14 +2839,20 @@ async function carregarMapa(){
     }
 
     const ids = linhas.map(l=>l.id);
-    const comLaudo = new Set();
+    const laudoDe = {};
     for(let i=0; i<ids.length; i+=500){
-      const { data } = await sb.from('laudos').select('ocorrencia_id')
-        .in('ocorrencia_id', ids.slice(i, i+500)).eq('entregue', true);
-      (data||[]).forEach(l=>comLaudo.add(l.ocorrencia_id));
+      const { data } = await sb.from('laudos').select('ocorrencia_id,entregue')
+        .in('ocorrencia_id', ids.slice(i, i+500));
+      (data||[]).forEach(l=>{ laudoDe[l.ocorrencia_id] = l; });
     }
 
-    mapa.dados = linhas.map(l=>({ ...l, externa: tiposExternos.has(l.tipo_exame_id), laudoOk: comLaudo.has(l.id) }));
+    mapa.dados = linhas.map(l=>{
+      const sit = situacaoLaudo(l, laudoDe[l.id]);
+      return { id:l.id, ano:l.ano, municipio_id:l.municipio_id, perito_id:l.perito_id,
+               tipo_exame_id:l.tipo_exame_id, latitude:l.latitude, longitude:l.longitude,
+               externa: tiposExternos.has(l.tipo_exame_id),
+               laudoOk: sit === 'entregue', laudoPend: sit === 'pendente' };
+    });
     montaFiltrosMapa();
   }
 
@@ -2849,14 +2890,15 @@ function desenhaMapa(){
   const nomePer = {}; mapa.peritos.forEach(p=>{ nomePer[p.id] = p.nome; });
 
   const porMun = {}, porPerito = {}, porTipo = {};
-  let semMunicipio = 0, laudosOk = 0;
+  let semMunicipio = 0, laudosOk = 0, laudosPend = 0;
   linhas.forEach(d=>{
     if(d.municipio_id) porMun[d.municipio_id] = (porMun[d.municipio_id]||0) + 1;
     else semMunicipio++;
     if(d.laudoOk) laudosOk++;
+    if(d.laudoPend) laudosPend++;
     const p = d.perito_id || 0;
-    porPerito[p] = porPerito[p] || { total:0, ok:0 };
-    porPerito[p].total++; if(d.laudoOk) porPerito[p].ok++;
+    porPerito[p] = porPerito[p] || { total:0, ok:0, pend:0 };
+    porPerito[p].total++; if(d.laudoOk) porPerito[p].ok++; if(d.laudoPend) porPerito[p].pend++;
     if(d.tipo_exame_id) porTipo[d.tipo_exame_id] = (porTipo[d.tipo_exame_id]||0) + 1;
   });
 
@@ -2865,7 +2907,7 @@ function desenhaMapa(){
   $('#mapaNumeros').innerHTML = [
     [linhas.length, 'Ocorrências externas ' + rotuloAno],
     [laudosOk, 'Laudos entregues'],
-    [linhas.length - laudosOk, 'Laudos pendentes'],
+    [laudosPend, 'Laudos pendentes'],
     [Object.keys(porMun).length, 'Municípios atendidos']
   ].map(([n,r])=>`<div class="numero"><b>${n.toLocaleString('pt-BR')}</b><small>${r}</small></div>`).join('');
 
@@ -2919,8 +2961,10 @@ function desenhaMapa(){
   /* ----- por perito ----- */
   const peritos = Object.keys(porPerito).map(id=>{
     const x = porPerito[id];
+    /* % sobre os laudos devidos: ocorrência sem procedimento não entra na conta */
+    const devidos = x.ok + x.pend;
     return { nome: nomePer[id] || 'não informado', total:x.total, ok:x.ok,
-             pend:x.total - x.ok, pct: Math.round(x.ok / x.total * 100) };
+             pend:x.pend, pct: devidos ? Math.round(x.ok / devidos * 100) : 0 };
   }).sort((a,b)=>b.total-a.total);
 
   $('#tabPeritos').innerHTML =
