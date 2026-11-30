@@ -206,6 +206,8 @@ nav button.ativo{color:var(--destaque)}
             line-height:1.3;margin-bottom:2px}
   .nav-pe small{display:block;text-transform:capitalize}
   .nav-pe .pilula{margin-top:8px;display:inline-block}
+  .nav-pe .avatar{display:block;width:72px;height:72px;border-radius:12px;object-fit:cover;
+                  margin-bottom:8px;border:1px solid var(--borda)}
 
   header{display:none}
   #faixaInstalar{grid-column:2;grid-row:1;margin:18px 28px 0}
@@ -1026,7 +1028,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.54</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.55</p>
     </div>
   </main>
 
@@ -1081,6 +1083,7 @@ nav button.ativo{color:var(--destaque)}
       Conta
     </button>
     <div class="nav-pe">
+      <img id="avatarLado" class="avatar oculto" alt="">
       <b id="meuNomeLado">—</b>
       <small id="meuPerfilLado"></small>
       <span class="pilula" id="seloLado"></span>
@@ -1252,6 +1255,7 @@ async function abreApp(quem, offline){
   /* o pé do menu lateral mostra o mesmo; no celular ele está escondido */
   $('#meuNomeLado').textContent = eu.nome_completo || eu.nome;
   $('#meuPerfilLado').textContent = (eu.chefe ? 'Chefe · ' : '') + eu.perfil;
+  mostraAvatar();   /* sem rede o download falha e a foto só não aparece */
   $('#c_nome').textContent = eu.nome_completo || eu.nome;
   $('#c_perfil').textContent = eu.perfil;
   $('#c_email').textContent = eu.email || '—';
@@ -1274,6 +1278,23 @@ async function abreApp(quem, offline){
   if(offline) window.addEventListener('online', reconfere, { once:true });
 }
 
+/* Foto no pé do menu lateral — só na tela larga (no celular o pé do menu não
+   existe) e só para quem pediu uma. Pedido de Jefferson em 30/11/2026: a da Maria
+   José (id 16), que ela conhece. A imagem fica no balde privado `interno`, nunca
+   no repositório, que é público. */
+const COM_AVATAR = new Set([16]);
+async function mostraAvatar(){
+  const img = $('#avatarLado');
+  img.classList.add('oculto'); img.removeAttribute('src');
+  if(!eu || !COM_AVATAR.has(eu.id)) return;
+  try{
+    const { data, error } = await sb.storage.from('interno').download('avatar/' + eu.id + '.webp');
+    if(error || !data) return;
+    img.src = URL.createObjectURL(data);
+    img.classList.remove('oculto');
+  }catch(e){}
+}
+
 async function reconfere(){
   try{
     const { data:{ session } } = await sb.auth.getSession();
@@ -1285,6 +1306,7 @@ async function reconfere(){
     eu = { ...perito, email: session.user.email };
     guardaEu(eu);
     $('#avisoOffline').classList.add('oculto');
+    mostraAvatar();
     await carregaReferencias();
     enviarFila();
     carregarMinhas();
