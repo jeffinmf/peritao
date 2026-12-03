@@ -237,6 +237,7 @@ nav button.ativo{color:var(--destaque)}
 .item.concluida{border-left-color:var(--ok)}
 .item.recebida,.item.em_pericia{border-left-color:var(--destaque)}
 .item.a_receber{border-left-color:var(--suave)}
+.item.nao_distribuido{border-left-color:var(--suave);opacity:.7}
 .item.pendente{border-left-color:var(--alerta);border-style:dashed}
 .item.sem-laudo{border-left-color:var(--alerta)}
 .item.cart-item{border-left-width:5px}
@@ -668,6 +669,7 @@ nav button.ativo{color:var(--destaque)}
               <option value="ok">Entregue</option>
               <option value="pend">Pendente</option>
               <option value="semproc">Sem procedimento</option>
+              <option value="naodist">Não distribuído</option>
             </select>
           </label>
         </div>
@@ -1028,7 +1030,7 @@ nav button.ativo{color:var(--destaque)}
 
       <div style="height:10px"></div>
       <button class="botao secundario" id="btnSair" style="border-color:var(--erro);color:#ffc8bf">Sair</button>
-      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.55</p>
+      <p style="color:var(--suave);font-size:12px;text-align:center;margin-top:22px">Peritão · versão 1.56</p>
     </div>
   </main>
 
@@ -1766,9 +1768,12 @@ function ehProcedimento(txt){ return !!txt && RE_PROCEDIMENTO.test(txt); }
 function temProcedimento(o){
   return !!(o.bo || o.procedimento || ehProcedimento(o.observacoes));
 }
-/* 'entregue' | 'pendente' | 'sem_proc' */
+/* 'entregue' | 'pendente' | 'sem_proc' | 'nao_dist' */
 function situacaoLaudo(o, laudo){
   if(laudo && laudo.entregue) return 'entregue';
+  /* Não distribuído: o cartório criou e encerrou sem mandar a perito nenhum.
+     Não há laudo devido, mesmo que haja requisição (decisão de Jefferson, 03/12/2026). */
+  if(o && o.status === 'nao_distribuido') return 'nao_dist';
   if(laudo || temProcedimento(o)) return 'pendente';
   return 'sem_proc';
 }
@@ -1786,7 +1791,8 @@ function cartaoOcorrencia(o, pendente){
   else {
     const sit = situacaoLaudo(o, laudo);
     partes.push(sit === 'entregue' ? 'laudo ' + (laudo.numero||'entregue')
-              : sit === 'pendente' ? 'laudo pendente' : 'sem procedimento');
+              : sit === 'pendente' ? 'laudo pendente'
+              : sit === 'nao_dist' ? 'não distribuído' : 'sem procedimento');
   }
   const selo = o.teste ? '<span class="selo-teste">teste</span>' : '';
   // Só o que já está no banco e é do próprio perito pode ser corrigido daqui.
@@ -2125,11 +2131,17 @@ const STATUS_GALILEU = {
   'em andamento':'em_pericia',
   'enviada':'a_receber',
   'criada':'a_receber',
-  'cancelada':'cancelada'
+  'cancelada':'cancelada',
+  'nao distribuido':'nao_distribuido',
+  'em pausa':'em_pericia'
   /* "Finalizada" aparece no Galileu e NÃO está aqui de propósito: é o cartório
      encerrando a solicitação, e pode acontecer com ou sem perícia feita. Sem
      saber o que significa no fluxo do núcleo, mapear seria inventar status. Fica
-     sem mapa, e o status que já está na base não é tocado. */
+     sem mapa, e o status que já está na base não é tocado.
+     "Não distribuído" não é texto do Galileu: é a COLHEITA que escreve isso quando
+     o histórico mostra que o exame nunca teve perito como destino (em geral,
+     criado e finalizado pelo cartório). "Em pausa" é o perito parando a perícia
+     depois de receber. */
 };
 
 /* Quem decide se o nome é confiável é a COLHEITA, não esta tela: lá existe o
@@ -2722,6 +2734,7 @@ function filtradasCartorio(){
     if(cart.laudo === 'ok' && sit !== 'entregue') return false;
     if(cart.laudo === 'pend' && sit !== 'pendente') return false;
     if(cart.laudo === 'semproc' && sit !== 'sem_proc') return false;
+    if(cart.laudo === 'naodist' && sit !== 'nao_dist') return false;
     if(cart.rever && !d.revisar) return false;
     if(termo){
       const alvo = semAcento([d.protocolo, d.caso, d.bo, d.nome_vitima, d.local_bruto,
@@ -2746,7 +2759,8 @@ function cartaoCartorio(d){
   const per = cart.mapaPer[d.perito_id];
   if(per) partes.push(primeiroNome(per));
   partes.push(sit === 'entregue' ? 'laudo ' + (d.laudo.numero || 'entregue')
-            : sit === 'pendente' ? 'laudo pendente' : 'sem procedimento');
+            : sit === 'pendente' ? 'laudo pendente'
+            : sit === 'nao_dist' ? 'não distribuído' : 'sem procedimento');
   /* A faixa da ponta diz de quem é o exame; o traço diz o laudo — cheio entregue
      ou sem procedimento (não há laudo devido), tracejado pendente. */
   const cor = corPeritoCartorio(d.perito_id);
@@ -2771,10 +2785,11 @@ function primeiroNome(n){
 
 function desenhaCartorio(){
   const lista = filtradasCartorio();
-  let entregues = 0, pendentes = 0, semProc = 0;
+  let entregues = 0, pendentes = 0, semProc = 0, naoDist = 0;
   lista.forEach(d=>{
     const s = situacaoLaudo(d, d.laudo);
-    if(s === 'entregue') entregues++; else if(s === 'pendente') pendentes++; else semProc++;
+    if(s === 'entregue') entregues++; else if(s === 'pendente') pendentes++;
+    else if(s === 'nao_dist') naoDist++; else semProc++;
   });
   const rever = lista.filter(d=>d.revisar).length;
 
@@ -2783,6 +2798,7 @@ function desenhaCartorio(){
     [entregues, 'Com laudo entregue'],
     [pendentes, 'Laudo pendente'],
     [semProc, 'Sem procedimento'],
+    ...(naoDist ? [[naoDist, 'Não distribuído']] : []),
     [rever, 'Falta completar']
   ].map(([n,r])=>`<div class="numero"><b>${n.toLocaleString('pt-BR')}</b><small>${r}</small></div>`).join('');
 
@@ -2842,7 +2858,7 @@ $('#c_planilha').onclick = ()=>{
       cart.mapaPer[d.perito_id], cart.mapaMun[d.municipio_id],
       d.bo, d.nome_vitima, d.local_bruto,
       d.laudo && d.laudo.numero, d.laudo && d.laudo.sgd,
-      ({ entregue:'sim', pendente:'não', sem_proc:'sem procedimento' })[situacaoLaudo(d, d.laudo)],
+      ({ entregue:'sim', pendente:'não', sem_proc:'sem procedimento', nao_dist:'não distribuído' })[situacaoLaudo(d, d.laudo)],
       d.revisar ? 'sim' : 'não'
     ]));
 };
@@ -2886,7 +2902,7 @@ async function carregarMapa(){
     const passo = 1000;
     for(let de = 0; ; de += passo){
       const { data, error } = await sb.from('ocorrencias')
-        .select('id,ano,municipio_id,perito_id,tipo_exame_id,latitude,longitude,origem,bo,procedimento,observacoes')
+        .select('id,ano,municipio_id,perito_id,tipo_exame_id,latitude,longitude,origem,bo,procedimento,observacoes,status')
         .is('excluido_em',null).eq('teste',false)
         .order('id').range(de, de + passo - 1);
       if(error){ recado('#recadoMapa','Não deu para ler as ocorrências: '+error.message); return; }
